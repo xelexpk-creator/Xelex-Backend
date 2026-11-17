@@ -5,7 +5,7 @@ Express + MongoDB REST API for the single-product Xelex storefront. The existing
 ## Local setup
 
 1. Install Node.js 20+ and MongoDB Community or use a MongoDB Atlas URI.
-2. Copy `.env.example` to `.env` and replace the example `JWT_SECRET` with a random secret at least 32 characters long. Set your admin email and a password at least 12 characters long. MongoDB defaults to `mongodb://127.0.0.1:27017/xelex_store`; start MongoDB locally or set `MONGODB_URI` in `.env` to your Atlas connection string.
+2. Copy `.env.example` to `.env` and replace the example `JWT_SECRET` with a random secret at least 32 characters long. Set your admin email and a password at least 12 characters long. To use MongoDB Atlas, set `MONGODB_URI` to your connection string **with the database name included**, for example `mongodb+srv://USER:PASSWORD@cluster.mongodb.net/xelex_store`, and allow your server's IP under Atlas **Network Access → IP Access List**. Without `MONGODB_URI`, the API uses local MongoDB at `mongodb://127.0.0.1:27017/xelex_store`. If Node cannot resolve the `mongodb+srv://` URI (e.g. your DNS blocks SRV/TXT queries), use the explicit shard-host form from Atlas → **Connect → Drivers** instead, with `authSource=admin&tls=true` and the `replicaSet` value from the cluster's TXT record.
 3. Optionally configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` from your Cloudinary dashboard to save the payment screenshot customers can attach to online orders. If they are left blank, screenshots are skipped and orders are still created normally.
 4. Install dependencies and start the API:
 
@@ -19,7 +19,31 @@ Express + MongoDB REST API for the single-product Xelex storefront. The existing
 
 The first admin account is created from `ADMIN_EMAIL` / `ADMIN_PASSWORD` on first startup only. There is no public admin sign-up endpoint. Do not commit `.env` or use the example admin password outside local development.
 
-The API currently allows cross-origin requests from any origin. CORS does not replace authentication; admin endpoints still require a valid bearer token.
+The API allows cross-origin requests from any origin by default. Set `CORS_ORIGIN` to your deployed frontend's exact origin (for example `https://xelex.pages.dev`) to restrict it. CORS does not replace authentication; admin endpoints still require a valid bearer token.
+
+## Deploying to Render
+
+`render.yaml` in this folder is a Render Blueprint for the API. Deploy this folder as its own repository (it has its own `.git`), then create a **Blueprint** in Render pointing at it. Render will detect the blueprint and ask you to fill in the values marked `sync: false`.
+
+- **Build command:** `npm install && npm run build`
+- **Start command:** `npm start`
+- **Health check path:** `/api/v1/health`
+- **Runtime:** Node 20+ (declared in `package.json` `engines`). Render supplies `PORT` automatically.
+
+Values you must provide in the Render dashboard (never commit them):
+
+| Variable | Value |
+|---|---|
+| `MONGODB_URI` | Your Atlas URI, including the database name (`xelex_store`) |
+| `JWT_SECRET` | A long random secret, at least 32 characters |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | Admin login; password at least 12 characters |
+| `CLOUDINARY_CLOUD_NAME` / `CLOUDINARY_API_KEY` / `CLOUDINARY_API_SECRET` | From your Cloudinary dashboard, so Pay Online screenshots are stored |
+
+The blueprint sets sensible defaults for prices, delivery, and payment flags; change them in `/admin` after deploy. Restrict `CORS_ORIGIN` to your frontend URL once it is live.
+
+On first start the API seeds the Atlas database (admin account, store settings, `XELEX500` voucher, order counter) and migrates any legacy orders. The Render free plan sleeps after inactivity, so the first request after idle may be slow; upgrade the plan if you need always-on responses. Update Atlas **Network Access** if Render's outbound IPs change.
+
+Then set `VITE_API_BASE_URL` in the frontend to `https://<your-render-service>.onrender.com/api`.
 
 ## Defaults
 

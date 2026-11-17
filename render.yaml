@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: xelex-api
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      # Render provides PORT automatically.
+      - key: MONGODB_URI
+        sync: false
+      - key: JWT_SECRET
+        sync: false
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: CLOUDINARY_CLOUD_NAME
+        sync: false
+      - key: CLOUDINARY_API_KEY
+        sync: false
+      - key: CLOUDINARY_API_SECRET
+        sync: false
+      # Set this to your deployed frontend origin to lock down CORS.
+      - key: CORS_ORIGIN
+        value: "*"
+      - key: PRODUCT_ORIGINAL_PRICE
+        value: "5499"
+      - key: PRODUCT_SELLING_PRICE
+        value: "4999"
+      - key: DELIVERY_CHARGE
+        value: "0"
+      - key: FREE_SHIPPING_ABOVE
+        value: "10000"
+      - key: COD_ENABLED
+        value: "true"
+      - key: ONLINE_PAYMENT_ENABLED
+        value: "true"
+      - key: STORE_IS_AVAILABLE
+        value: "true"
