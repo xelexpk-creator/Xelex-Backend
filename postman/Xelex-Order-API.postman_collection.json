@@ -288,83 +288,6 @@
       ]
     },
     {
-      "name": "Create Stripe payment",
-      "description": "Use the ID of an existing CARD order. CARD orders require Stripe to be configured.",
-      "request": {
-        "method": "POST",
-        "header": [
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
-        "body": {
-          "mode": "raw",
-          "raw": "{\n  \"orderId\": \"{{orderId}}\"\n}",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
-        },
-        "url": "{{baseUrl}}/api/payments/create"
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "if (pm.response.code >= 200 && pm.response.code < 300) {",
-              "  const data = pm.response.json();",
-              "  if (data.data && data.data.paymentId) pm.collectionVariables.set(\"paymentId\", data.data.paymentId);",
-              "}"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "List payments",
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "key": "Authorization",
-            "value": "Bearer {{adminToken}}"
-          }
-        ],
-        "url": "{{baseUrl}}/api/admin/payments"
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "if (pm.response.code >= 200 && pm.response.code < 300) {",
-              "  const data = pm.response.json();",
-              "  if (data.items && data.items.length && data.items[0]._id) pm.collectionVariables.set(\"paymentId\", data.items[0]._id);",
-              "}"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "Get payment",
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "key": "Authorization",
-            "value": "Bearer {{adminToken}}"
-          }
-        ],
-        "url": "{{baseUrl}}/api/admin/payments/{{paymentId}}"
-      }
-    },
-    {
       "name": "Get dashboard stats",
       "request": {
         "method": "GET",
@@ -414,32 +337,6 @@
           }
         ],
         "url": "{{baseUrl}}/api/admin/dashboard/order-summary"
-      }
-    },
-    {
-      "name": "Stripe payment webhook",
-      "request": {
-        "method": "POST",
-        "header": [
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          },
-          {
-            "key": "Stripe-Signature",
-            "value": "{{stripeSignature}}"
-          }
-        ],
-        "body": {
-          "mode": "raw",
-          "raw": "{}",
-          "options": {
-            "raw": {
-              "language": "json"
-            }
-          }
-        },
-        "url": "{{baseUrl}}/api/payments/webhook"
       }
     },
     {
@@ -597,14 +494,6 @@
     },
     {
       "key": "orderId",
-      "value": ""
-    },
-    {
-      "key": "paymentId",
-      "value": ""
-    },
-    {
-      "key": "stripeSignature",
       "value": ""
     }
   ]

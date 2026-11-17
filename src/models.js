@@ -8,7 +8,6 @@ const settingsSchema = new Schema({
     shippingCharges: { type: Number, required: true, min: 0 },
     freeShippingAbove: { type: Number, required: true, min: 0 },
     codEnabled: { type: Boolean, required: true, default: true },
-    stripeEnabled: { type: Boolean, required: true, default: true },
     onlinePaymentEnabled: { type: Boolean, required: true },
     isAvailable: { type: Boolean, required: true }
 }, { timestamps: true });
@@ -62,7 +61,8 @@ const orderSchema = new Schema({
     totalDiscount: { type: Number, required: true, min: 0 },
     totalAmount: { type: Number, required: true, min: 0 },
     shippingAddress: { type: shippingAddressSchema, required: true },
-    paymentMethod: { type: String, enum: ["COD", "CARD", "cod", "stripe"], required: true },
+    paymentMethod: { type: String, enum: ["COD", "ONLINE", "cod", "online"], required: true },
+    paymentScreenshot: { type: String, default: "" },
     paymentStatus: {
         type: String,
         enum: ["pending", "paid", "failed"],
@@ -87,7 +87,6 @@ const orderSchema = new Schema({
     voucherId: { type: Schema.Types.ObjectId, ref: "Voucher", default: null },
     deliveryCharge: { type: Number, required: true, min: 0 },
     total: { type: Number, required: true, min: 0 },
-    stripeSessionId: { type: String, default: "" },
     status: {
         type: String,
         enum: ["placed", "confirmed", "packed", "out_for_delivery", "delivered", "cancelled"]
@@ -108,22 +107,6 @@ const orderStatusHistorySchema = new Schema({
     note: { type: String, default: "", trim: true },
     updatedBy: { type: Schema.Types.ObjectId, ref: "Admin", default: null }
 }, { timestamps: { createdAt: true, updatedAt: false }, collection: "orderStatusHistories" });
-const paymentSchema = new Schema({
-    order: { type: Schema.Types.ObjectId, ref: "Order", required: true, index: true },
-    provider: { type: String, required: true, trim: true, lowercase: true },
-    paymentMethod: { type: String, required: true, trim: true },
-    transactionId: { type: String, default: "", trim: true },
-    amount: { type: Number, required: true, min: 0 },
-    currency: { type: String, required: true, trim: true, uppercase: true },
-    status: {
-        type: String,
-        enum: ["PENDING", "PROCESSING", "PAID", "FAILED", "REFUNDED"],
-        required: true,
-        default: "PENDING"
-    },
-    providerReference: { type: String, default: undefined, trim: true, unique: true, sparse: true },
-    paidAt: { type: Date, default: null }
-}, { timestamps: true, collection: "payments" });
 const orderCounterSchema = new Schema({
     _id: { type: String, required: true },
     sequence: { type: Number, required: true, min: 999 }
@@ -140,8 +123,6 @@ export const Order = (mongoose.models.Order ??
     mongoose.model("Order", orderSchema));
 export const OrderStatusHistory = (mongoose.models.OrderStatusHistory ??
     mongoose.model("OrderStatusHistory", orderStatusHistorySchema, "orderStatusHistories"));
-export const Payment = (mongoose.models.Payment ??
-    mongoose.model("Payment", paymentSchema, "payments"));
 export const OrderCounter = (mongoose.models.OrderCounter ??
     mongoose.model("OrderCounter", orderCounterSchema, "orderCounters"));
 export const Admin = (mongoose.models.Admin ??

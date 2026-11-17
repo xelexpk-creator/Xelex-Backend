@@ -48,7 +48,7 @@ async function migrateLegacyOrders() {
                     postalCode: "",
                     country: "Pakistan"
                 },
-                paymentMethod: order.paymentMethod === "stripe" ? "CARD" : "COD",
+                paymentMethod: ["stripe", "CARD"].includes(order.paymentMethod) ? "ONLINE" : "COD",
                 orderStatus,
                 refundStatus: "not_required"
             }
@@ -93,6 +93,12 @@ async function migrateLegacyOrderHistories() {
         await Order.collection.updateOne({ _id: order._id }, { $unset: { orderStatusHistories: "" } });
     }
 }
+async function migratePaymentMethods() {
+    await Order.updateMany(
+        { paymentMethod: { $in: ["stripe", "CARD"] } },
+        { $set: { paymentMethod: "ONLINE" }, $unset: { stripeSessionId: "" } }
+    );
+}
 async function start() {
     await mongoose.connect(env.MONGODB_URI);
     await Admin.init();
@@ -100,6 +106,7 @@ async function start() {
     await OrderStatusHistory.init();
     await migrateLegacyOrders();
     await migrateLegacyOrderHistories();
+    await migratePaymentMethods();
     await initializeOrderNumberCounter();
     await StoreSettings.findByIdAndUpdate("store", {
         $setOnInsert: {
@@ -110,10 +117,10 @@ async function start() {
             shippingCharges: env.DELIVERY_CHARGE,
             freeShippingAbove: env.FREE_SHIPPING_ABOVE,
             codEnabled: env.COD_ENABLED,
-            stripeEnabled: env.STRIPE_ENABLED,
-            onlinePaymentEnabled: env.STRIPE_ENABLED,
+            onlinePaymentEnabled: env.ONLINE_PAYMENT_ENABLED,
             isAvailable: env.STORE_IS_AVAILABLE
-        }
+        },
+        $unset: { stripeEnabled: "" }
     }, { upsert: true });
     await Voucher.updateOne({ code: "XELEX500" }, {
         $setOnInsert: {

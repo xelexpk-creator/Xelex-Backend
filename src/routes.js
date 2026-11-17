@@ -1,11 +1,11 @@
 import { Router } from "express";
 import mongoose from "mongoose";
 import { rateLimit } from "express-rate-limit";
-import Stripe from "stripe";
 import { z } from "zod";
 import { authenticateAdmin, requireAdmin } from "./auth.js";
+import { cloudinaryConfigured, uploadPaymentScreenshot, validatePaymentScreenshot } from "./cloudinary.js";
 import { env } from "./config.js";
-import { Coupon, Customer, Order, OrderStatusHistory, Payment, StoreSettings, Voucher } from "./models.js";
+import { Coupon, Customer, Order, OrderStatusHistory, StoreSettings, Voucher } from "./models.js";
 import { findOrCreateCustomer, normalizePhone } from "./customers.js";
 import { recordOrderStatusHistory } from "./order-history.js";
 import { issueOrderNumber } from "./order-number.js";
@@ -16,7 +16,6 @@ export const couponsRouter = Router();
 export const checkoutRouter = Router();
 export const customersRouter = Router();
 export const adminOrdersRouter = Router();
-export const paymentsRouter = Router();
 const loginLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
     limit: 10,
@@ -24,7 +23,6 @@ const loginLimiter = rateLimit({
     legacyHeaders: false,
     message: { error: "Too many login attempts. Try again in 15 minutes." }
 });
-const stripe = env.STRIPE_SECRET_KEY ? new Stripe(env.STRIPE_SECRET_KEY) : undefined;
 const loginSchema = z.object({
     email: z.string().email(),
     password: z.string().min(1)
@@ -58,7 +56,8 @@ const customerSchema = z.object({
         .or(z.literal("")),
     quantity: z.number().int().min(1).max(20),
     voucherCode: z.string().trim().max(32).optional(),
-    paymentMethod: z.enum(["cod", "stripe"])
+    paymentMethod: z.enum(["cod", "online"]),
+    paymentScreenshot: z.string().max(11_000_000).optional()
 });
 const statuses = [
     "placed",
@@ -91,7 +90,6 @@ const legacyStatusInputSchema = z.preprocess((value) => {
     const status = normalizeOrderStatus(value);
     return status ? orderToLegacyStatus[status] : value;
 }, z.enum(statuses));
-const paymentStatuses = ["PENDING", "PROCESSING", "PAID", "FAILED", "REFUNDED"];
 const dashboardTimezone = "Asia/Karachi";
 const dashboardDateStatuses = ["PLACED", "CONFIRMED", "PACKED", "OUT_FOR_DELIVERY", "DELIVERED", "CANCELLED"];
 const dashboardDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => {
@@ -205,7 +203,8 @@ const checkoutOrderSchema = z.object({
     }),
     quantity: z.number().int().min(1).max(20),
     couponCode: z.string().trim().max(32).optional(),
-    paymentMethod: z.enum(["COD", "CARD"]),
+    paymentMethod: z.enum(["COD", "ONLINE"]),
+    paymentScreenshot: z.string().max(11_000_000).optional(),
     shippingAddress: z.object({
         address: z.string().trim().min(3).max(500),
         area: z.string().trim().max(100).default(""),
@@ -263,8 +262,7 @@ async function getSettings() {
             shippingCharges: env.DELIVERY_CHARGE,
             freeShippingAbove: env.FREE_SHIPPING_ABOVE,
             codEnabled: env.COD_ENABLED,
-            stripeEnabled: env.STRIPE_ENABLED,
-            onlinePaymentEnabled: env.STRIPE_ENABLED,
+            onlinePaymentEnabled: env.ONLINE_PAYMENT_ENABLED,
             isAvailable: env.STORE_IS_AVAILABLE
         }
     }, { new: true, upsert: true });
@@ -279,10 +277,6 @@ async function getSettings() {
     }
     if (settings.freeShippingAbove == null) {
         settings.freeShippingAbove = env.FREE_SHIPPING_ABOVE;
-        needsSave = true;
-    }
-    if (settings.onlinePaymentEnabled == null) {
-        settings.onlinePaymentEnabled = settings.stripeEnabled;
         needsSave = true;
     }
     if (settings.isAvailable == null) {
@@ -306,34 +300,6 @@ function storeSettingsResponse(settings) {
         onlinePaymentEnabled: settings.onlinePaymentEnabled,
         isAvailable: settings.isAvailable
     };
-}
-async function saveStripePayment(order, session) {
-    try {
-        return await Payment.findOneAndUpdate({
-            provider: "stripe",
-            providerReference: session.id
-        }, {
-            $setOnInsert: {
-                order: order._id,
-                provider: "stripe",
-                paymentMethod: "CARD",
-                transactionId: "",
-                amount: order.totalAmount ?? order.total,
-                currency: "PKR",
-                status: "PENDING",
-                providerReference: session.id
-            }
-        }, { new: true, upsert: true, setDefaultsOnInsert: true });
-    }
-    catch (error) {
-        if (typeof error !== "object" || error === null || !("code" in error) || error.code !== 11000) {
-            throw error;
-        }
-        const payment = await Payment.findOne({ provider: "stripe", providerReference: session.id });
-        if (!payment)
-            throw error;
-        return payment;
-    }
 }
 couponsRouter.post("/admin/coupons", requireAdmin, async (req, res) => {
     const input = couponCreateSchema.safeParse(req.body);
@@ -527,119 +493,6 @@ async function reserveCoupon(code, subtotal) {
         throw Object.assign(new Error("Coupon availability changed; please retry checkout."), { status: 409 });
     return reserved;
 }
-paymentsRouter.post("/payments/create", async (req, res) => {
-    const input = z.object({
-        orderId: z.string().trim().min(1)
-    }).safeParse(req.body);
-    if (!input.success || !mongoose.isValidObjectId(input.data?.orderId)) {
-        res.status(400).json({ success: false, error: "Provide a valid orderId." });
-        return;
-    }
-    if (!stripe) {
-        res.status(503).json({ success: false, error: "Stripe payments are not configured." });
-        return;
-    }
-    const order = await Order.findById(input.data.orderId);
-    if (!order) {
-        res.status(404).json({ success: false, error: "Order not found." });
-        return;
-    }
-    const orderStatus = order.orderStatus ?? legacyToOrderStatus[order.status];
-    const amount = order.totalAmount ?? order.total;
-    if (!["CARD", "stripe"].includes(order.paymentMethod) ||
-        order.paymentStatus !== "pending" ||
-        orderStatus === "CANCELLED" ||
-        typeof amount !== "number" ||
-        !Number.isFinite(amount) ||
-        amount <= 0) {
-        res.status(409).json({ success: false, error: "This order is not eligible for online payment." });
-        return;
-    }
-    const existingPayment = await Payment.findOne({
-        order: order._id,
-        status: { $in: ["PENDING", "PROCESSING"] }
-    }).sort({ createdAt: -1 });
-    const existingReference = existingPayment?.providerReference ?? order.stripeSessionId;
-    if (existingReference) {
-        const existingSession = await stripe.checkout.sessions.retrieve(existingReference);
-        if (existingSession.status === "open" && existingSession.url) {
-            const payment = existingPayment ?? await saveStripePayment(order, existingSession);
-            res.json({
-                success: true,
-                data: {
-                    paymentId: payment.id,
-                    status: payment.status,
-                    checkoutUrl: existingSession.url
-                }
-            });
-            return;
-        }
-        res.status(409).json({ success: false, error: "An active payment attempt already exists for this order." });
-        return;
-    }
-    const session = await stripe.checkout.sessions.create({
-        mode: "payment",
-        line_items: [{
-            price_data: {
-                currency: "pkr",
-                unit_amount: amount * 100,
-                product_data: { name: `Xelex order ${order.orderNumber}` }
-            },
-            quantity: 1
-        }],
-        metadata: { orderId: order.id, orderNumber: order.orderNumber },
-        success_url: `${env.FRONTEND_URL}/track?orderNumber=${order.orderNumber}&payment=success`,
-        cancel_url: `${env.FRONTEND_URL}/track?orderNumber=${order.orderNumber}&payment=cancelled`
-    }, { idempotencyKey: `order-payment-${order.id}` });
-    const payment = await saveStripePayment(order, session);
-    order.stripeSessionId = session.id;
-    await order.save();
-    res.status(201).json({
-        success: true,
-        data: {
-            paymentId: payment.id,
-            status: payment.status,
-            checkoutUrl: session.url
-        }
-    });
-});
-paymentsRouter.get("/admin/payments", requireAdmin, async (req, res) => {
-    const query = z.object({
-        status: z.enum(paymentStatuses).optional(),
-        page: z.coerce.number().int().positive().default(1),
-        limit: z.coerce.number().int().min(1).max(100).default(25)
-    }).safeParse(req.query);
-    if (!query.success) {
-        res.status(400).json({ error: "Invalid payment list filters." });
-        return;
-    }
-    const { status, page, limit } = query.data;
-    const filter = status ? { status } : {};
-    const [items, total] = await Promise.all([
-        Payment.find(filter)
-            .sort({ createdAt: -1 })
-            .skip((page - 1) * limit)
-            .limit(limit)
-            .populate("order", "orderNumber paymentMethod paymentStatus totalAmount")
-            .lean(),
-        Payment.countDocuments(filter)
-    ]);
-    res.json({ items, total, page, limit });
-});
-paymentsRouter.get("/admin/payments/:id", requireAdmin, async (req, res) => {
-    if (!mongoose.isValidObjectId(req.params.id)) {
-        res.status(400).json({ error: "Invalid payment ID." });
-        return;
-    }
-    const payment = await Payment.findById(req.params.id)
-        .populate("order", "orderNumber paymentMethod paymentStatus totalAmount")
-        .lean();
-    if (!payment) {
-        res.status(404).json({ error: "Payment not found." });
-        return;
-    }
-    res.json(payment);
-});
 checkoutRouter.post("/orders", async (req, res) => {
     const input = checkoutOrderSchema.safeParse(req.body);
     if (!input.success) {
@@ -656,11 +509,26 @@ checkoutRouter.post("/orders", async (req, res) => {
         res.status(409).json({ success: false, error: "Cash on delivery is currently unavailable." });
         return;
     }
-    if (data.paymentMethod === "CARD" && (!settings.onlinePaymentEnabled || !stripe)) {
-        res.status(409).json({ success: false, error: "Online card payment is currently unavailable." });
+    if (data.paymentMethod === "ONLINE" && !settings.onlinePaymentEnabled) {
+        res.status(409).json({ success: false, error: "Online payment is currently unavailable." });
         return;
     }
+    if (data.paymentMethod === "ONLINE") {
+        const screenshotError = validatePaymentScreenshot(data.paymentScreenshot);
+        if (screenshotError) {
+            res.status(400).json({ success: false, error: screenshotError });
+            return;
+        }
+    }
 
+    const screenshotUrl = await uploadPaymentScreenshot(data.paymentScreenshot);
+    if (data.paymentMethod === "ONLINE" && cloudinaryConfigured && !screenshotUrl) {
+        res.status(502).json({
+            success: false,
+            error: "Could not save your payment screenshot. Please try again."
+        });
+        return;
+    }
     const subtotal = settings.sellingPrice * data.quantity;
     const coupon = data.couponCode ? await reserveCoupon(data.couponCode, subtotal) : undefined;
     const couponDiscount = coupon
@@ -693,8 +561,9 @@ checkoutRouter.post("/orders", async (req, res) => {
             totalAmount,
             shippingAddress: data.shippingAddress,
             paymentMethod: data.paymentMethod,
-            paymentStatus: totalAmount === 0 && data.paymentMethod === "CARD" ? "paid" : "pending",
-            orderStatus: totalAmount === 0 && data.paymentMethod === "CARD" ? "CONFIRMED" : "PLACED",
+            paymentScreenshot: screenshotUrl ?? "",
+            paymentStatus: "pending",
+            orderStatus: "PLACED",
             unitPrice: settings.sellingPrice,
             originalUnitPrice: settings.actualPrice,
             voucherCode: "",
@@ -702,7 +571,7 @@ checkoutRouter.post("/orders", async (req, res) => {
             voucherId: null,
             deliveryCharge: shippingCharges,
             total: totalAmount,
-            status: totalAmount === 0 && data.paymentMethod === "CARD" ? "confirmed" : "placed"
+            status: "placed"
         });
     }
     catch (error) {
@@ -717,65 +586,15 @@ checkoutRouter.post("/orders", async (req, res) => {
         note: "Order placed"
     });
 
-    if (data.paymentMethod === "COD" || totalAmount === 0) {
-        res.status(201).json({
-            success: true,
-            data: {
-                id: order.id,
-                orderNumber: order.orderNumber,
-                orderStatus: order.orderStatus,
-                totalAmount: order.totalAmount
-            }
-        });
-        return;
-    }
-    try {
-        const session = await stripe.checkout.sessions.create({
-            mode: "payment",
-            line_items: [{
-                price_data: {
-                    currency: "pkr",
-                    unit_amount: totalAmount * 100,
-                    product_data: { name: `Xelex order ${order.orderNumber}` }
-                },
-                quantity: 1
-            }],
-            metadata: { orderId: order.id, orderNumber: order.orderNumber },
-            success_url: `${env.FRONTEND_URL}/track?orderNumber=${order.orderNumber}&payment=success`,
-            cancel_url: `${env.FRONTEND_URL}/track?orderNumber=${order.orderNumber}&payment=cancelled`
-        }, { idempotencyKey: `order-payment-${order.id}` });
-        const payment = await saveStripePayment(order, session);
-        order.stripeSessionId = session.id;
-        await order.save();
-        res.status(201).json({
-            success: true,
-            data: {
-                id: order.id,
-                orderNumber: order.orderNumber,
-                orderStatus: order.orderStatus,
-                totalAmount: order.totalAmount,
-                checkoutUrl: session.url,
-                paymentId: payment.id
-            }
-        });
-    }
-    catch (error) {
-        const failedOrder = await Order.findOneAndUpdate({
-            _id: order._id,
-            orderStatus: { $ne: "CANCELLED" }
-        }, { orderStatus: "CANCELLED", status: "cancelled", paymentStatus: "failed" }, { new: false });
-        if (failedOrder) {
-            await recordOrderStatusHistory({
-                order: order._id,
-                oldStatus: failedOrder.orderStatus,
-                newStatus: "CANCELLED",
-                note: "Payment checkout failed"
-            });
+    res.status(201).json({
+        success: true,
+        data: {
+            id: order.id,
+            orderNumber: order.orderNumber,
+            orderStatus: order.orderStatus,
+            totalAmount: order.totalAmount
         }
-        if (coupon)
-            await Coupon.updateOne({ _id: coupon._id, usedCount: { $gt: 0 } }, { $inc: { usedCount: -1 } });
-        throw error;
-    }
+    });
 });
 function validateWindowOrThrow(voucher) {
     const reason = validateVoucherWindow(voucher);
@@ -816,7 +635,6 @@ storeSettingsRouter.put("/admin/store/settings", requireAdmin, async (req, res) 
     settings.freeShippingAbove = input.data.freeShippingAbove;
     settings.codEnabled = input.data.codEnabled;
     settings.onlinePaymentEnabled = input.data.onlinePaymentEnabled;
-    settings.stripeEnabled = input.data.onlinePaymentEnabled;
     settings.isAvailable = input.data.isAvailable;
     await settings.save();
     res.json(storeSettingsResponse(settings));
@@ -892,31 +710,26 @@ router.get("/payment-options", async (_req, res) => {
     res.json({
         methods: [
             { id: "cod", enabled: settings.codEnabled },
-            { id: "stripe", enabled: settings.onlinePaymentEnabled && Boolean(stripe) }
+            { id: "online", enabled: settings.onlinePaymentEnabled }
         ]
     });
 });
 router.put("/admin/payment-options", requireAdmin, async (req, res) => {
     const input = z
-        .object({ codEnabled: z.boolean(), stripeEnabled: z.boolean() })
+        .object({ codEnabled: z.boolean(), onlineEnabled: z.boolean() })
         .safeParse(req.body);
     if (!input.success) {
-        res.status(400).json({ error: "Both codEnabled and stripeEnabled must be boolean." });
-        return;
-    }
-    if (input.data.stripeEnabled && !stripe) {
-        res.status(503).json({ error: "Stripe is unavailable until STRIPE_SECRET_KEY is configured." });
+        res.status(400).json({ error: "Both codEnabled and onlineEnabled must be boolean." });
         return;
     }
     const settings = await getSettings();
     settings.codEnabled = input.data.codEnabled;
-    settings.stripeEnabled = input.data.stripeEnabled;
-    settings.onlinePaymentEnabled = input.data.stripeEnabled;
+    settings.onlinePaymentEnabled = input.data.onlineEnabled;
     await settings.save();
     res.json({
         methods: [
             { id: "cod", enabled: settings.codEnabled },
-            { id: "stripe", enabled: settings.onlinePaymentEnabled && Boolean(stripe) }
+            { id: "online", enabled: settings.onlinePaymentEnabled }
         ]
     });
 });
@@ -1009,8 +822,20 @@ router.post("/orders", async (req, res) => {
         res.status(409).json({ error: "Cash on delivery is currently unavailable." });
         return;
     }
-    if (data.paymentMethod === "stripe" && (!settings.onlinePaymentEnabled || !stripe)) {
-        res.status(409).json({ error: "Online card payment is currently unavailable." });
+    if (data.paymentMethod === "online" && !settings.onlinePaymentEnabled) {
+        res.status(409).json({ error: "Online payment is currently unavailable." });
+        return;
+    }
+    if (data.paymentMethod === "online") {
+        const screenshotError = validatePaymentScreenshot(data.paymentScreenshot);
+        if (screenshotError) {
+            res.status(400).json({ error: screenshotError });
+            return;
+        }
+    }
+    const screenshotUrl = await uploadPaymentScreenshot(data.paymentScreenshot);
+    if (data.paymentMethod === "online" && cloudinaryConfigured && !screenshotUrl) {
+        res.status(502).json({ error: "Could not save your payment screenshot. Please try again." });
         return;
     }
     const voucher = data.voucherCode ? await findVoucher(data.voucherCode) : undefined;
@@ -1074,7 +899,8 @@ router.post("/orders", async (req, res) => {
             voucherDiscount: quote.voucherDiscount,
             voucherId: voucher?._id ?? null,
             paymentMethod: data.paymentMethod,
-            paymentStatus: data.paymentMethod === "cod" ? "pending" : "pending",
+            paymentScreenshot: screenshotUrl ?? "",
+            paymentStatus: "pending",
             status: "placed",
             orderStatus: "PLACED"
         });
@@ -1091,70 +917,7 @@ router.post("/orders", async (req, res) => {
         }
         throw error;
     }
-    if (data.paymentMethod === "cod") {
-        res.status(201).json({ orderNumber: order.orderNumber, status: order.status, total: order.total });
-        return;
-    }
-    if (quote.total === 0) {
-        order.paymentStatus = "paid";
-        order.status = "confirmed";
-        order.orderStatus = "CONFIRMED";
-        await order.save();
-        await recordOrderStatusHistory({
-            order: order._id,
-            oldStatus: "PLACED",
-            newStatus: "CONFIRMED",
-            note: "Payment completed"
-        });
-        res.status(201).json({ orderNumber: order.orderNumber, status: order.status, total: order.total });
-        return;
-    }
-    try {
-        const session = await stripe.checkout.sessions.create({
-            mode: "payment",
-            line_items: [
-                {
-                    price_data: {
-                        currency: "pkr",
-                        unit_amount: quote.total * 100,
-                        product_data: { name: `Xelex order ${order.orderNumber}` }
-                    },
-                    quantity: 1
-                }
-            ],
-            metadata: { orderId: order.id, orderNumber: order.orderNumber },
-            success_url: `${env.FRONTEND_URL}/track?orderNumber=${order.orderNumber}&payment=success`,
-            cancel_url: `${env.FRONTEND_URL}/track?orderNumber=${order.orderNumber}&payment=cancelled`
-        }, { idempotencyKey: `order-payment-${order.id}` });
-        const payment = await saveStripePayment(order, session);
-        order.stripeSessionId = session.id;
-        await order.save();
-        res.status(201).json({
-            orderNumber: order.orderNumber,
-            status: order.status,
-            total: order.total,
-            checkoutUrl: session.url,
-            paymentId: payment.id
-        });
-    }
-    catch (error) {
-        const failedOrder = await Order.findOneAndUpdate({
-            _id: order._id,
-            orderStatus: { $ne: "CANCELLED" }
-        }, { status: "cancelled", orderStatus: "CANCELLED", paymentStatus: "failed" }, { new: false });
-        if (failedOrder) {
-            await recordOrderStatusHistory({
-                order: order._id,
-                oldStatus: failedOrder.orderStatus,
-                newStatus: "CANCELLED",
-                note: "Payment checkout failed"
-            });
-        }
-        if (redeemedVoucherId) {
-            await Voucher.updateOne({ _id: redeemedVoucherId }, { $inc: { usedCount: -1 } });
-        }
-        throw error;
-    }
+    res.status(201).json({ orderNumber: order.orderNumber, status: order.status, total: order.total });
 });
 router.get("/orders/track/:orderNumber", async (req, res) => {
     const order = await Order.findOne({ orderNumber: req.params.orderNumber.toUpperCase() }).lean();
@@ -1618,111 +1381,4 @@ adminOrdersRouter.patch("/admin/orders/:id/cancel", requireAdmin, async (req, re
     });
 });
 router.use(adminOrdersRouter);
-export async function stripeWebhook(req, res) {
-    if (!stripe || !env.STRIPE_WEBHOOK_SECRET) {
-        res.status(503).json({ error: "Stripe webhook is not configured." });
-        return;
-    }
-    const signature = req.header("stripe-signature");
-    if (!signature || !Buffer.isBuffer(req.body)) {
-        res.status(400).json({ error: "Invalid Stripe webhook request." });
-        return;
-    }
-    let event;
-    try {
-        event = stripe.webhooks.constructEvent(req.body, signature, env.STRIPE_WEBHOOK_SECRET);
-    }
-    catch (error) {
-        res.status(400).json({
-            error: error instanceof Error ? `Invalid webhook signature: ${error.message}` : "Invalid webhook signature."
-        });
-        return;
-    }
-    if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
-        const session = event.data.object;
-        const isPaid = event.type === "checkout.session.async_payment_succeeded" || session.payment_status === "paid";
-        const transactionId = typeof session.payment_intent === "string"
-            ? session.payment_intent
-            : session.payment_intent?.id ?? "";
-        await Payment.findOneAndUpdate({ providerReference: session.id, status: { $in: ["PENDING", "PROCESSING"] } }, {
-            status: isPaid ? "PAID" : "PROCESSING",
-            transactionId,
-            ...(isPaid ? { paidAt: new Date(event.created * 1000) } : {})
-        }, { new: true });
-        if (isPaid && session.metadata?.orderId) {
-            const confirmedOrder = await Order.findOneAndUpdate({
-                _id: session.metadata.orderId,
-                paymentStatus: "pending",
-                orderStatus: { $ne: "CANCELLED" }
-            }, {
-                paymentStatus: "paid",
-                status: "confirmed",
-                orderStatus: "CONFIRMED"
-            }, { new: false });
-            if (confirmedOrder) {
-                await recordOrderStatusHistory({
-                    order: confirmedOrder._id,
-                    oldStatus: confirmedOrder.orderStatus,
-                    newStatus: "CONFIRMED",
-                    note: "Payment completed"
-                });
-            }
-            if (!confirmedOrder) {
-                await Order.findOneAndUpdate({
-                    _id: session.metadata.orderId,
-                    paymentStatus: "pending",
-                    orderStatus: "CANCELLED"
-                }, {
-                    paymentStatus: "paid",
-                    refundStatus: "pending"
-                });
-            }
-        }
-    }
-    else if (event.type === "checkout.session.expired" || event.type === "checkout.session.async_payment_failed") {
-        const session = event.data.object;
-        await Payment.findOneAndUpdate({
-            providerReference: session.id,
-            status: { $in: ["PENDING", "PROCESSING"] }
-        }, { status: "FAILED" }, { new: true });
-        if (session.metadata?.orderId) {
-            const order = await Order.findOneAndUpdate({
-                _id: session.metadata.orderId,
-                paymentStatus: "pending",
-                orderStatus: { $ne: "CANCELLED" }
-            }, {
-                paymentStatus: "failed",
-                status: "cancelled",
-                orderStatus: "CANCELLED"
-            }, { new: false });
-            if (order) {
-                await recordOrderStatusHistory({
-                    order: order._id,
-                    oldStatus: order.orderStatus,
-                    newStatus: "CANCELLED",
-                    note: "Payment checkout expired or failed"
-                });
-            }
-            if (order?.voucherId) {
-                await Voucher.updateOne({ _id: order.voucherId }, { $inc: { usedCount: -1 } });
-            }
-            if (order?.couponId) {
-                await Coupon.updateOne({ _id: order.couponId, usedCount: { $gt: 0 } }, { $inc: { usedCount: -1 } });
-            }
-        }
-    }
-    else if (event.type === "charge.refunded") {
-        const charge = event.data.object;
-        const transactionId = typeof charge.payment_intent === "string"
-            ? charge.payment_intent
-            : charge.payment_intent?.id;
-        if (transactionId && charge.refunded) {
-            const payment = await Payment.findOneAndUpdate({ transactionId }, { status: "REFUNDED" }, { new: true });
-            if (payment) {
-                await Order.updateOne({ _id: payment.order }, { refundStatus: "refunded" });
-            }
-        }
-    }
-    res.json({ received: true });
-}
 export default router;

@@ -6,7 +6,7 @@ This document describes routes currently mounted by the backend. Examples use `h
 
 - Send JSON requests with `Content-Type: application/json`.
 - Admin routes require an `Authorization` header whose value is `Bearer` followed by a valid admin JWT. Obtain the JWT from the admin login route. Missing, invalid, and expired tokens return `401`.
-- Public routes do not require a bearer token. Stripe webhooks are public HTTP endpoints but require a valid `Stripe-Signature` header.
+- Public routes do not require a bearer token.
 - CORS allows requests from any origin. Admin endpoints still require a valid bearer token; CORS is not authentication.
 - Money values are whole PKR amounts unless stated otherwise.
 - Responses and error shapes follow the current route implementation. In particular, some legacy routes return raw objects while newer routes wrap data in `{ "success": true, "data": ... }`.
@@ -160,22 +160,22 @@ Public. Returns available methods with their current enablement:
 {
   "methods": [
     { "id": "cod", "enabled": true },
-    { "id": "stripe", "enabled": true }
+    { "id": "online", "enabled": true }
   ]
 }
 ```
 
-Stripe is reported enabled only when the setting is on and Stripe credentials are configured.
+`online` is the Pay Online option. It is reported enabled only when the setting is on.
 
 ### `PUT http://localhost:4000/api/v1/admin/payment-options`
 
 Admin. Headers: bearer token and JSON content type. Body:
 
 ```json
-{ "codEnabled": true, "stripeEnabled": true }
+{ "codEnabled": true, "onlineEnabled": true }
 ```
 
-Both fields are required booleans. **Success — 200:** same shape as GET payment options. **Errors:** `400` invalid/missing booleans; `401` unauthorized; `503` Stripe is requested but not configured; `500` unexpected server error.
+Both fields are required booleans. The admin panel is the source of truth for these flags: `COD_ENABLED` and `ONLINE_PAYMENT_ENABLED` in `.env` only seed the settings document the first time it is created and never override later admin changes. **Success — 200:** same shape as GET payment options. **Errors:** `400` invalid/missing booleans; `401` unauthorized; `500` unexpected server error.
 
 ## Legacy vouchers
 
@@ -472,9 +472,9 @@ Creates an order using the current checkout contract. Public.
 }
 ```
 
-Customer name is 2–100 characters, phone follows the accepted phone character/length pattern, optional email must be valid, quantity is 1–20, coupon is optional (maximum 32 characters), method is `COD` or `CARD`, address is 3–500 characters, city/province are required (1–100 characters), area is at most 100 characters, postal code at most 20, and country must be `Pakistan`.
+Customer name is 2–100 characters, phone follows the accepted phone character/length pattern, optional email must be valid, quantity is 1–20, coupon is optional (maximum 32 characters), method is `COD` or `ONLINE`, `paymentScreenshot` is required when the method is `ONLINE` and must be a PNG/JPEG/WEBP/GIF image data URL (max 8 MB), address is 3–500 characters, city/province are required (1–100 characters), area is at most 100 characters, postal code at most 20, and country must be `Pakistan`.
 
-**Success — 201, COD or zero-total card order**
+**Success — 201, COD or Pay Online order**
 
 ```json
 {
@@ -488,25 +488,11 @@ Customer name is 2–100 characters, phone follows the accepted phone character/
 }
 ```
 
-**Success — 201, card order requiring Stripe checkout**
+Both methods return the same response shape; the order is created directly with `paymentStatus: "pending"`. For Pay Online, the customer transfers the amount to the bank account shown in the storefront and the order is confirmed after manual verification.
 
-```json
-{
-  "success": true,
-  "data": {
-    "id": "<orderId>",
-    "orderNumber": "XL-1000",
-    "orderStatus": "PLACED",
-    "totalAmount": 4699,
-    "checkoutUrl": "https://checkout.stripe.com/...",
-    "paymentId": "<paymentId>"
-  }
-}
-```
+The order’s prices, coupon discount, shipping, and total are calculated server-side. Customers are found or created by normalized phone. Coupon use is reserved when the order is submitted; it is released on cancellation. For Pay Online, the required screenshot is uploaded to Cloudinary and its URL is saved on the order as `paymentScreenshot`; the admin panel displays it as a thumbnail.
 
-The order’s prices, coupon discount, shipping, and total are calculated server-side. Customers are found or created by normalized phone. Coupon use is reserved when the order is submitted; it is released for failed checkout or cancellation. Card payments are confirmed by a verified Stripe webhook.
-
-**Errors:** `400` invalid order, coupon code, or coupon minimum; `401` is not required for this public endpoint; `409` store unavailable, selected payment method disabled, coupon usage unavailable; `500` unexpected server/Stripe error.
+**Errors:** `400` invalid order, coupon code, or coupon minimum; `401` is not required for this public endpoint; `409` store unavailable, selected payment method disabled, coupon usage unavailable; `500` unexpected server error.
 
 ### `POST http://localhost:4000/api/v1/orders` (legacy)
 
@@ -528,29 +514,17 @@ Creates an order using the legacy request format. Public.
 }
 ```
 
-`fullName` is 2–100 characters; `address` is 8–500; `phone` and optional email must be valid; optional alternate phone must match the phone pattern or be empty; quantity is 1–20; optional voucher is at most 32 characters; `paymentMethod` is `cod` or `stripe`.
+`fullName` is 2–100 characters; `address` is 8–500; `phone` and optional email must be valid; optional alternate phone must match the phone pattern or be empty; quantity is 1–20; optional voucher is at most 32 characters; `paymentMethod` is `cod` or `online`; `paymentScreenshot` is required when the method is `online` and must be an image data URL.
 
-**Success — 201, COD or zero-total Stripe order**
+**Success — 201, COD or Pay Online order**
 
 ```json
 { "orderNumber": "XL-1000", "status": "placed", "total": 5199 }
 ```
 
-**Success — 201, Stripe checkout required**
+Both current and legacy order creation routes use the shared sequential `XL-<number>` format. New installations start at `XL-1000`; historical order numbers are not rewritten. A voucher is counted when submitted and released on cancellation.
 
-```json
-{
-  "orderNumber": "XL-1000",
-  "status": "placed",
-  "total": 5199,
-  "checkoutUrl": "https://checkout.stripe.com/...",
-  "paymentId": "<paymentId>"
-}
-```
-
-Both current and legacy order creation routes use the shared sequential `XL-<number>` format. New installations start at `XL-1000`; historical order numbers are not rewritten. A voucher is counted when submitted and released when its payment fails or the order is cancelled.
-
-**Errors:** `400` invalid order/voucher; `409` store or payment method unavailable or voucher exhausted; `500` unexpected server/Stripe error.
+**Errors:** `400` invalid order/voucher; `409` store or payment method unavailable or voucher exhausted; `500` unexpected server error.
 
 ### `GET http://localhost:4000/api/admin/orders`
 
@@ -778,104 +752,14 @@ Public compatibility route. `:orderNumber` is uppercased before lookup. Unlike t
 
 ## Payments
 
-### `POST http://localhost:4000/api/payments/create`
+There is no external payment gateway. Both checkout options create the order directly:
 
-Creates or reuses a Stripe Checkout session for an existing eligible card order. Public.
+- **Cash on delivery (`COD` / `cod`)** — order is `PLACED` with `paymentStatus: "pending"`.
+- **Pay Online (`ONLINE` / `online`)** — order is `PLACED` with `paymentStatus: "pending"`. The storefront shows fixed bank account details, and the customer must attach a payment screenshot.
 
-**Headers:** `Content-Type: application/json`
+The `paymentScreenshot` field is required for Pay Online orders (PNG, JPEG, WEBP, or GIF image data URL, up to 8 MB). The API uploads it to Cloudinary and stores the returned HTTPS URL on the order; a missing/invalid image returns `400`, and a failed upload returns `502` so no order is created without proof of payment. The URL is returned with the order in admin order responses, so the admin panel renders a thumbnail and a **View screenshot** link.
 
-**Body**
-
-```json
-{ "orderId": "<orderId>" }
-```
-
-`orderId` must be a valid MongoDB ObjectId. The order must exist, use `CARD` or legacy `stripe`, be pending, not cancelled, and have a positive total. Amount/currency are derived from the order; clients cannot choose them.
-
-**Success — 201, newly created session; 200, reused active session**
-
-```json
-{
-  "success": true,
-  "data": {
-    "paymentId": "<paymentId>",
-    "status": "PENDING",
-    "checkoutUrl": "https://checkout.stripe.com/..."
-  }
-}
-```
-
-**Errors:** `400` invalid order ID; `404` order not found; `409` order is not eligible or has an unusable existing payment attempt; `503` Stripe is not configured; `500` unexpected server/Stripe error.
-
-### `GET http://localhost:4000/api/admin/payments`
-
-Lists payments newest first. Admin authentication required.
-
-**Query parameters:** optional `status` (`PENDING`, `PROCESSING`, `PAID`, `FAILED`, `REFUNDED`), positive integer `page` (default `1`), integer `limit` from 1 to 100 (default `25`).
-
-**Success — 200**
-
-```json
-{
-  "items": [
-    {
-      "_id": "<paymentId>",
-      "order": {
-        "_id": "<orderId>",
-        "orderNumber": "XL-1000",
-        "paymentMethod": "CARD",
-        "paymentStatus": "paid",
-        "totalAmount": 4699
-      },
-      "provider": "stripe",
-      "paymentMethod": "CARD",
-      "transactionId": "pi_...",
-      "amount": 4699,
-      "currency": "PKR",
-      "status": "PAID",
-      "providerReference": "cs_...",
-      "paidAt": "2026-11-03T10:00:00.000Z"
-    }
-  ],
-  "total": 1,
-  "page": 1,
-  "limit": 25
-}
-```
-
-**Errors:** `400` invalid filters; `401` unauthorized; `500` unexpected server error.
-
-### `GET http://localhost:4000/api/admin/payments/:id`
-
-Returns one payment and a limited populated order summary. Admin authentication required; `:id` is the payment ID.
-
-**Success — 200:** payment document with populated order fields as shown above.
-
-**Errors:** `400` invalid ID; `401` unauthorized; `404` payment not found; `500` unexpected server error.
-
-## Payment webhooks
-
-### `POST http://localhost:4000/api/payments/webhook`
-
-Stripe webhook endpoint. Stripe sends the raw JSON event body; the backend verifies the signature before processing. Do not send a parsed/reserialized body or generate the signature in application code.
-
-**Headers:** `Content-Type: application/json`, `Stripe-Signature: <Stripe-generated-signature>`.
-
-**Body:** raw Stripe event JSON. Configured event types: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`, `checkout.session.async_payment_failed`, and `charge.refunded`.
-
-**Success — 200**
-
-```json
-{ "received": true }
-```
-
-Verified events update the payment record and, for order payment success/failure, update order status and history. Refund status is changed to refunded only on a verified fully-refunded charge event.
-
-**Errors:** `400` missing/invalid signature or non-raw request body; `503` Stripe webhook secret or Stripe client is not configured; `500` unexpected processing error.
-
-### `POST http://localhost:4000/api/v1/webhooks/stripe` (legacy alias)
-
-Uses the same raw-body parsing, signature verification, event handling, response, and errors as `/api/payments/webhook`.
+Cards are not processed by this application, and there are no payment or webhook endpoints. Verification of a bank transfer and marking the order confirmed are done manually from the admin panel.
 
 ## Admin dashboard
 
@@ -920,7 +804,7 @@ Returns at most the latest 10 orders by `createdAt` descending, with populated c
       "orderNumber": "XL-1000",
       "customer": { "fullName": "Ayesha Khan", "phone": "03001234567" },
       "totalAmount": 4699,
-      "paymentMethod": "CARD",
+      "paymentMethod": "ONLINE",
       "paymentStatus": "PAID",
       "orderStatus": "CONFIRMED",
       "createdAt": "2026-11-03T10:00:00.000Z"

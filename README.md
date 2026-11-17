@@ -6,7 +6,7 @@ Express + MongoDB REST API for the single-product Xelex storefront. The existing
 
 1. Install Node.js 20+ and MongoDB Community or use a MongoDB Atlas URI.
 2. Copy `.env.example` to `.env` and replace the example `JWT_SECRET` with a random secret at least 32 characters long. Set your admin email and a password at least 12 characters long. MongoDB defaults to `mongodb://127.0.0.1:27017/xelex_store`; start MongoDB locally or set `MONGODB_URI` in `.env` to your Atlas connection string.
-3. Configure `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` only if you want to enable Stripe payments. Stripe webhook events required: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.expired`, `checkout.session.async_payment_failed`, and `charge.refunded`.
+3. Optionally configure `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` from your Cloudinary dashboard to save the payment screenshot customers can attach to online orders. If they are left blank, screenshots are skipped and orders are still created normally.
 4. Install dependencies and start the API:
 
    ```powershell
@@ -26,7 +26,7 @@ The API currently allows cross-origin requests from any origin. CORS does not re
 - Original price: Rs 5,499; selling price: Rs 4,999.
 - `XELEX500`: Rs 500 fixed discount, capped at 100 orders.
 - Standard delivery: Rs 0.
-- Cash on delivery and Stripe are initially enabled, with Stripe hidden from customers until a secret key is configured.
+- Cash on delivery and Pay Online are initially enabled. Pay Online orders stay `pending` until you verify the bank transfer manually.
 - Free shipping starts at Rs 10,000; the store is available by default.
 
 Prices, standard delivery, payment methods, and vouchers can be managed from `/admin`. Product prices and delivery charges are whole PKR amounts. Order totals are calculated by the API; client-provided totals are never trusted.
@@ -39,8 +39,8 @@ Prices, standard delivery, payment methods, and vouchers can be managed from `/a
 | GET | `/api/v1/delivery/charges` | Public | Fetch standard delivery charge |
 | GET | `/api/v1/payment-options` | Public | Fetch enabled payment methods |
 | POST | `/api/v1/discounts/quote` | Public | Validate a voucher and preview total without using it |
-| POST | `/api/v1/orders` | Public | Place a COD or Stripe order using the existing request format |
-| POST | `/api/orders` | Public | Place a COD or card order using coupon and structured shipping details |
+| POST | `/api/v1/orders` | Public | Place a COD or Pay Online order using the existing request format |
+| POST | `/api/orders` | Public | Place a COD or Pay Online order using coupon and structured shipping details |
 | POST | `/api/orders/track` | Public | Track an order by order number and customer phone |
 | GET | `/api/v1/orders/track/:orderNumber` | Public | Return tracking status without customer personal data |
 | POST | `/api/v1/admin/auth/login` | Public, rate-limited | Admin JWT login |
@@ -61,7 +61,7 @@ Prices, standard delivery, payment methods, and vouchers can be managed from `/a
 | PATCH | `/api/v1/admin/orders/:id/status` | Admin | Update order status |
 | PUT | `/api/v1/admin/product/price` | Admin | Update original and selling price |
 | PUT | `/api/v1/admin/delivery/charges` | Admin | Update standard delivery charge |
-| PUT | `/api/v1/admin/payment-options` | Admin | Enable/disable COD and Stripe |
+| PUT | `/api/v1/admin/payment-options` | Admin | Enable/disable COD and Pay Online (`{ "codEnabled": true, "onlineEnabled": true }`) |
 | GET | `/api/store/settings` | Public | Fetch complete storefront pricing, shipping, availability, and payment settings |
 | PUT | `/api/admin/store/settings` | Admin | Update complete storefront settings |
 | POST | `/api/admin/coupons` | Admin | Create a coupon |
@@ -70,21 +70,16 @@ Prices, standard delivery, payment methods, and vouchers can be managed from `/a
 | DELETE | `/api/admin/coupons/:id` | Admin | Delete a coupon |
 | POST | `/api/coupons/validate` | Public | Validate a coupon using `code` and `orderAmount` |
 | POST | `/api/checkout/calculate` | Public | Calculate checkout subtotal, coupon discount, shipping, and total |
-| POST | `/api/payments/create` | Public | Create or reuse a Stripe Checkout payment for an eligible CARD order; body: `{ "orderId": "..." }` |
-| GET | `/api/admin/payments` | Admin | Paginated payment list; optional `status`, `page`, `limit` |
-| GET | `/api/admin/payments/:id` | Admin | Get payment details with its order summary |
-| POST | `/api/payments/webhook` | Stripe signature | Process verified Stripe payment and refund events |
-| POST | `/api/v1/webhooks/stripe` | Stripe signature | Process payment completion/failure events |
 
-Voucher quotes do not reserve a use. A use is atomically counted when the order is submitted, so only the configured number of submitted orders can redeem a voucher. Stripe payments are recorded in the `payments` collection and are marked paid only by a webhook with a valid Stripe signature. `POST /api/payments/create` accepts an existing card order ID and derives the amount from that order; repeating the call reuses its active Checkout session. Admin payment listing supports the statuses `PENDING`, `PROCESSING`, `PAID`, `FAILED`, and `REFUNDED`. A verified `charge.refunded` event records a completed refund; cancelling a paid order does not itself claim that a refund occurred. The public tracking endpoint deliberately omits names, phone numbers, addresses, and order totals.
+Voucher quotes do not reserve a use. A use is atomically counted when the order is submitted, so only the configured number of submitted orders can redeem a voucher. Both payment methods create the order directly: COD and Pay Online orders start with `paymentStatus: "pending"`, and Pay Online orders require a `paymentScreenshot` data URL that is uploaded to Cloudinary and stored as a URL on the order (shown as a thumbnail in `/admin`). Use the `/admin` panel to verify a transfer and update the order status. The public tracking endpoint deliberately omits names, phone numbers, addresses, and order totals.
 
-Store settings use whole PKR amounts. `actualPrice` maps to the original product price, `shippingCharges` is waived when the pre-discount item subtotal reaches `freeShippingAbove`, `onlinePaymentEnabled` controls Stripe checkout (which also requires Stripe credentials), and `isAvailable` pauses new orders when false. Configure `FREE_SHIPPING_ABOVE` and `STORE_IS_AVAILABLE` in `.env` for initial settings.
+Store settings use whole PKR amounts. `actualPrice` maps to the original product price, `shippingCharges` is waived when the pre-discount item subtotal reaches `freeShippingAbove`, `onlinePaymentEnabled` controls the Pay Online option, and `isAvailable` pauses new orders when false. Configure `FREE_SHIPPING_ABOVE`, `COD_ENABLED`, `ONLINE_PAYMENT_ENABLED`, and `STORE_IS_AVAILABLE` in `.env` for initial settings.
 
 Coupon validation expects `{ "code": "XELEX500", "orderAmount": 5000 }` and returns a validity flag plus discount and final amounts for valid coupons. It does not redeem a coupon or increment `usedCount`. The coupon requests are included in `postman/Xelex-Order-API.postman_collection.json`.
 
-Checkout calculation accepts `quantity`, `city`, `province`, and an optional `couponCode`. It uses current store settings and does not redeem coupons; order submission reserves coupon/voucher usage and cancellation or failed payment releases that usage.
+Checkout calculation accepts `quantity`, `city`, `province`, and an optional `couponCode`. It uses current store settings and does not redeem coupons; order submission reserves coupon/voucher usage and cancellation releases that usage.
 
-Customers are automatically created or reused by normalized phone number during checkout; no customer registration endpoint is provided. The server migrates customers from existing embedded order records when it starts. Admin order responses populate customer details. Cancelling an order is allowed only while its status is `PLACED`, `CONFIRMED`, or `PACKED`; the required `cancellationReason`, `cancelledAt`, and `cancelledBy` are saved on the order, and a status-history entry is created. The transition is atomic; a repeated or concurrent cancellation is rejected. Paid card orders are marked with `refundStatus: "pending"` for manual refund processing, never as refunded automatically. Coupon/voucher usage is released on cancellation. There is no stock model to release inventory from.
+Customers are automatically created or reused by normalized phone number during checkout; no customer registration endpoint is provided. The server migrates customers from existing embedded order records when it starts. Admin order responses populate customer details. Cancelling an order is allowed only while its status is `PLACED`, `CONFIRMED`, or `PACKED`; the required `cancellationReason`, `cancelledAt`, and `cancelledBy` are saved on the order, and a status-history entry is created. The transition is atomic; a repeated or concurrent cancellation is rejected. Coupon/voucher usage is released on cancellation. There is no stock model to release inventory from.
 
 Order status changes are stored in the `orderStatusHistories` collection with `order`, `oldStatus`, `newStatus`, `note`, `updatedBy`, and `createdAt`. Existing embedded history entries are migrated at startup. Use `GET /api/admin/orders/:id/history` to retrieve them in chronological order.
 
