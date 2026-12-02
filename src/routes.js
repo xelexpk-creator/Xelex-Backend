@@ -54,6 +54,7 @@ const customerSchema = z.object({
         .regex(/^\+?[0-9\s()-]{7,20}$/)
         .optional()
         .or(z.literal("")),
+    productName: z.string().trim().min(1).max(200).default("Xelex"),
     quantity: z.number().int().min(1).max(20),
     voucherCode: z.string().trim().max(32).optional(),
     paymentMethod: z.enum(["cod", "online"]),
@@ -201,6 +202,7 @@ const checkoutOrderSchema = z.object({
         phone: z.string().trim().regex(/^\+?[0-9\s()-]{7,20}$/),
         email: z.string().trim().email().max(254).optional()
     }),
+    productName: z.string().trim().min(1).max(200).default("Xelex"),
     quantity: z.number().int().min(1).max(20),
     couponCode: z.string().trim().max(32).optional(),
     paymentMethod: z.enum(["COD", "ONLINE"]),
@@ -548,7 +550,7 @@ checkoutRouter.post("/orders", async (req, res) => {
         order = await Order.create({
             orderNumber: await issueOrderNumber(),
             customer: customer._id,
-            productName: "Xelex",
+            productName: data.productName,
             quantity: data.quantity,
             actualPrice: settings.actualPrice,
             sellingPrice: settings.sellingPrice,
@@ -877,7 +879,7 @@ router.post("/orders", async (req, res) => {
         order = await Order.create({
             orderNumber,
             customer: customer._id,
-            productName: "Xelex",
+            productName: data.productName,
             shippingAddress: {
                 address: data.address,
                 city: "",
@@ -1140,11 +1142,12 @@ adminOrdersRouter.get("/admin/dashboard/recent-orders", requireAdmin, async (_re
     const orders = await Order.find()
         .sort({ createdAt: -1 })
         .limit(10)
-        .select("orderNumber customer totalAmount total paymentMethod paymentStatus orderStatus status createdAt")
+        .select("orderNumber productName customer totalAmount total paymentMethod paymentStatus orderStatus status createdAt")
         .populate("customer", "fullName phone")
         .lean();
     const data = orders.map((order) => ({
         orderNumber: order.orderNumber,
+        productName: order.productName,
         customer: order.customer
             ? { fullName: order.customer.fullName, phone: order.customer.phone }
             : null,
