@@ -2,7 +2,7 @@ import mongoose from "mongoose";
 import { app } from "./app.js";
 import { initializeAdmin } from "./auth.js";
 import { env } from "./config.js";
-import { Admin, Customer, Order, OrderStatusHistory, StoreSettings, Voucher } from "./models.js";
+import { Admin, Coupon, Customer, Order, OrderStatusHistory, StoreSettings } from "./models.js";
 import { findOrCreateCustomer } from "./customers.js";
 import { initializeOrderNumberCounter } from "./order-number.js";
 import { recordOrderStatusHistory } from "./order-history.js";
@@ -122,15 +122,18 @@ async function start() {
         },
         $unset: { stripeEnabled: "" }
     }, { upsert: true });
-    await Voucher.updateOne({ code: "XELEX500" }, {
+    await Coupon.updateOne({ code: "XELEX500" }, {
         $setOnInsert: {
             code: "XELEX500",
-            type: "fixed",
-            amount: 500,
-            maxUses: 100,
+            discountType: "FIXED",
+            discountValue: 500,
+            minOrderAmount: 0,
+            maxDiscount: null,
+            usageLimit: 100,
             usedCount: 0,
-            minimumOrderAmount: 0,
-            active: true
+            startDate: null,
+            expiryDate: null,
+            isActive: true
         }
     }, { upsert: true });
     await initializeAdmin();

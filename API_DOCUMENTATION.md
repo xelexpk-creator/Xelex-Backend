@@ -179,7 +179,7 @@ Both fields are required booleans. The admin panel is the source of truth for th
 
 ## Legacy vouchers
 
-These are separate from the newer coupon module. Voucher codes and fields use the legacy lowercase vocabulary.
+These are separate from the newer coupon module. Voucher codes and fields use the legacy lowercase vocabulary. The admin panel and the storefront use the coupon module; run `npm run migrate:vouchers` to copy legacy vouchers into coupons. It never overwrites an existing coupon code, so it is safe to repeat.
 
 ### `GET http://localhost:4000/api/v1/admin/vouchers`
 
@@ -286,7 +286,7 @@ Creates a coupon. Admin authentication required.
 }
 ```
 
-`code` is 3–32 letters, digits, underscores, or hyphens and is stored uppercase. `discountType` is `FIXED` or `PERCENTAGE`; `discountValue` is a positive whole number (percentage at most 100); minimum and maximum discount are non-negative whole numbers; usage limit is positive; used count is non-negative; dates are nullable/coercible dates and expiry must follow start; active is boolean. `usedCount` defaults to 0, dates to null, and active to true if omitted.
+`code` is 3–32 letters, digits, underscores, or hyphens and is stored uppercase. `discountType` is `FIXED` or `PERCENTAGE`; `discountValue` is a positive whole number (percentage at most 100); `minOrderAmount` is a non-negative whole number; `maxDiscount` is an optional non-negative whole number that caps the discount in PKR — omit it or send `null` for no cap; usage limit is positive; used count is non-negative; dates are nullable/coercible dates and expiry must follow start; active is boolean. `usedCount` defaults to 0, dates to null, `maxDiscount` to null, and active to true if omitted.
 
 **Success — 201:** created coupon document, including its `_id` and timestamps.
 
@@ -357,7 +357,7 @@ Code must be a non-empty string up to 32 characters; order amount must be a non-
 { "valid": false, "message": "Coupon code is invalid." }
 ```
 
-The message also explains inactive, not-yet-active, expired, exhausted, or minimum-not-met coupons. Discount is capped by `maxDiscount` and `orderAmount`.
+The message also explains inactive, not-yet-active, expired, exhausted, or minimum-not-met coupons. Discount is capped by `orderAmount`, and by `maxDiscount` when the coupon sets one.
 
 **Errors:** `400` invalid request body; `500` unexpected server error.
 
