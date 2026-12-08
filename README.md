@@ -19,6 +19,8 @@ Express + MongoDB REST API for the single-product Xelex storefront. The existing
 
 The first admin account is created from `ADMIN_EMAIL` / `ADMIN_PASSWORD` on first startup only. There is no public admin sign-up endpoint. Do not commit `.env` or use the example admin password outside local development.
 
+The storefront and the `/admin` discount form both use the coupon module. If an older database still has legacy vouchers, run `npm run migrate:vouchers` once to copy them into coupons; codes that already exist as coupons are skipped.
+
 The API allows cross-origin requests from any origin by default. Set `CORS_ORIGIN` to your deployed frontend's exact origin (for example `https://xelex.pages.dev`) to restrict it. CORS does not replace authentication; admin endpoints still require a valid bearer token.
 
 ## Deploying to Render
@@ -41,7 +43,7 @@ Values you must provide in the Render dashboard (never commit them):
 
 The blueprint sets sensible defaults for prices, delivery, and payment flags; change them in `/admin` after deploy. Restrict `CORS_ORIGIN` to your frontend URL once it is live.
 
-On first start the API seeds the Atlas database (admin account, store settings, `XELEX500` voucher, order counter) and migrates any legacy orders. The Render free plan sleeps after inactivity, so the first request after idle may be slow; upgrade the plan if you need always-on responses. Update Atlas **Network Access** if Render's outbound IPs change.
+On first start the API seeds the Atlas database (admin account, store settings, `XELEX500` coupon, order counter) and migrates any legacy orders. The Render free plan sleeps after inactivity, so the first request after idle may be slow; upgrade the plan if you need always-on responses. Update Atlas **Network Access** if Render's outbound IPs change.
 
 Then set `VITE_API_BASE_URL` in the frontend to `https://<your-render-service>.onrender.com/api`.
 
@@ -53,7 +55,7 @@ Then set `VITE_API_BASE_URL` in the frontend to `https://<your-render-service>.o
 - Cash on delivery and Pay Online are initially enabled. Pay Online orders stay `pending` until you verify the bank transfer manually.
 - Free shipping starts at Rs 10,000; the store is available by default.
 
-Prices, standard delivery, payment methods, and vouchers can be managed from `/admin`. Product prices and delivery charges are whole PKR amounts. Order totals are calculated by the API; client-provided totals are never trusted.
+Prices, standard delivery, payment methods, and discount coupons can be managed from `/admin`. Product prices and delivery charges are whole PKR amounts. Order totals are calculated by the API; client-provided totals are never trusted.
 
 ## Routes
 

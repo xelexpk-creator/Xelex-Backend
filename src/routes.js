@@ -236,7 +236,7 @@ const couponCreateSchema = z
     discountType: z.enum(["FIXED", "PERCENTAGE"]),
     discountValue: z.number().int().positive(),
     minOrderAmount: z.number().int().nonnegative(),
-    maxDiscount: z.number().int().nonnegative(),
+    maxDiscount: z.number().int().nonnegative().nullable().default(null),
     usageLimit: z.number().int().positive(),
     usedCount: z.number().int().nonnegative().default(0),
     startDate: z.coerce.date().nullable().default(null),
@@ -388,7 +388,7 @@ couponsRouter.post("/coupons/validate", async (req, res) => {
     const rawDiscount = coupon.discountType === "FIXED"
         ? coupon.discountValue
         : Math.floor(input.data.orderAmount * coupon.discountValue / 100);
-    const discountAmount = Math.min(rawDiscount, coupon.maxDiscount, input.data.orderAmount);
+    const discountAmount = Math.min(rawDiscount, coupon.maxDiscount ?? Infinity, input.data.orderAmount);
     res.json({
         valid: true,
         code: coupon.code,
@@ -444,7 +444,7 @@ checkoutRouter.post("/checkout/calculate", async (req, res) => {
         const rawDiscount = coupon.discountType === "FIXED"
             ? coupon.discountValue
             : Math.floor(subtotal * coupon.discountValue / 100);
-        couponDiscount = Math.min(rawDiscount, coupon.maxDiscount, subtotal);
+        couponDiscount = Math.min(rawDiscount, coupon.maxDiscount ?? Infinity, subtotal);
         couponCode = coupon.code;
     }
 
@@ -538,7 +538,7 @@ checkoutRouter.post("/orders", async (req, res) => {
             coupon.discountType === "FIXED"
                 ? coupon.discountValue
                 : Math.floor(subtotal * coupon.discountValue / 100),
-            coupon.maxDiscount,
+            coupon.maxDiscount ?? Infinity,
             subtotal
         )
         : 0;

@@ -27,7 +27,7 @@ const couponSchema = new Schema({
     discountType: { type: String, enum: ["FIXED", "PERCENTAGE"], required: true },
     discountValue: { type: Number, required: true, min: 1 },
     minOrderAmount: { type: Number, required: true, min: 0 },
-    maxDiscount: { type: Number, required: true, min: 0 },
+    maxDiscount: { type: Number, default: null, min: 0 },
     usageLimit: { type: Number, required: true, min: 1 },
     usedCount: { type: Number, required: true, default: 0, min: 0 },
     startDate: { type: Date, default: null },

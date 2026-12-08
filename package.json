@@ -10,6 +10,7 @@
     "dev": "tsx watch src/server.js",
     "build": "tsc -p tsconfig.json",
     "start": "node dist/server.js",
+    "migrate:vouchers": "node scripts/migrate-vouchers-to-coupons.js",
     "test": "vitest run"
   },
   "dependencies": {
